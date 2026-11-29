@@ -30,7 +30,26 @@ sys.path.insert(0, str(root_dir / 'frontend'))
 from PyQt5.QtWidgets import QApplication
 from frontend.first_window import ReconciliationWindow  # Adjusted import from frontend folder
 
+def _show_unhandled_exception(exc_type, exc_value, exc_tb):
+    """PyQt5 aborts the whole app (exit code 0xC0000409) on an unhandled exception in a button handler.
+    Print the full traceback and show it in a message box instead, so the error is visible."""
+    import traceback
+    details = "".join(traceback.format_exception(exc_type, exc_value, exc_tb))
+    print(details, file=sys.stderr)
+    try:
+        from PyQt5.QtWidgets import QMessageBox
+        box = QMessageBox()
+        box.setIcon(QMessageBox.Critical)
+        box.setWindowTitle("Unexpected Error")
+        box.setText(f"{exc_type.__name__}: {exc_value}")
+        box.setDetailedText(details)
+        box.exec_()
+    except Exception:
+        pass
+
+
 if __name__ == '__main__':
+    sys.excepthook = _show_unhandled_exception
     app = QApplication(sys.argv)
     window = ReconciliationWindow()
     window.show()

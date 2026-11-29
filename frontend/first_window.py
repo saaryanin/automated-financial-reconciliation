@@ -642,8 +642,20 @@ class ReconciliationWindow(QWidget):
         uk_processors = [
             'safechargeuk', 'barclays', 'barclaycard'
         ]
-        for reg in ['row', 'uk']:
-            self._clear_directories_for_reg(reg, selected_date, row_processors if reg == 'row' else uk_processors)
+        try:
+            for reg in ['row', 'uk']:
+                self._clear_directories_for_reg(reg, selected_date, row_processors if reg == 'row' else uk_processors)
+        except PermissionError as e:
+            # Usually an output/combined Excel file from a previous run is still open in Excel,
+            # which locks it so it can't be deleted. Tell the user instead of crashing.
+            locked = getattr(e, "filename", None) or str(e)
+            print(f"Could not clear previous results, file is locked: {locked}")
+            self.show_warning(
+                "File In Use",
+                f"This file is open in another program (probably Excel) and can't be replaced:\n\n{locked}\n\n"
+                "Close it and click Start Processing again."
+            )
+            return
 
         rates_data = []
         for key, (input_field, _) in self.rate_inputs.items():

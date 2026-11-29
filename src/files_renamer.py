@@ -155,6 +155,19 @@ PROCESSOR_PATTERNS = {
         "date_column": "Transaction Date",
         "header_row": 0
     },
+    "payok": {
+        # Raw PAYOK export is downloaded as "Transaction Order.xlsx" (or "Transaction Order (1).xlsx").
+        "pattern": r"(?i)transaction order(?:\s*\(\d+\))?(?i:\.csv|\.xlsx|\.xls)",
+        "date_format": None,
+        "type_group": None,
+        # "Request Time" is filled for every row ("Complete time" is empty for unpaid orders)
+        "date_column": "Request Time",
+        # In-file dates are DD-MM-YYYY HH:MM:SS (e.g. 12-11-2026 16:41:55) - must not be parsed as MM-DD
+        "content_date_format": "%d-%m-%Y %H:%M:%S",
+        # Columns that must exist in the file to confirm it really is a PAYOK export
+        "required_columns": ["PAYOK Order ID", "Merchant ID", "Merchant Order ID", "Request Time", "Order Status"],
+        "header_row": 0
+    },
     "crm": {
         "pattern": r"(?i)crm_(\d{4}-\d{2}-\d{2})(?i:\.csv|\.xlsx|\.xls)",
         "date_format": "%Y-%m-%d",
@@ -308,6 +321,16 @@ PROCESSOR_PATTERNS.update({
         "header_row": None,
         "dest_dir": None
     },
+    "payok_renamed": {
+        "pattern": r"payok_(\d{4}-\d{2}-\d{2})(?i:\.csv|\.xlsx|\.xls)",
+        "date_format": "%Y-%m-%d",
+        "is_renamed": True,
+        "processor": "payok",
+        "type_group": None,
+        "date_column": None,
+        "header_row": None,
+        "dest_dir": None
+    },
     "xbo_renamed": {
         "pattern": r"xbo_(\d{4}-\d{2}-\d{2})(?i:\.csv|\.xlsx|\.xls)",
         "date_format": "%Y-%m-%d",
@@ -336,14 +359,44 @@ def detect_processor_from_name(filename):
         return "barclays"
     if "transactions report" in filename_lower:
         return "xbo"
+    if "transaction order" in filename_lower:
+        return "payok"
     processors = [
         "safecharge", "safechargeuk", "bitpay", "ezeebill", "paypal", "zotapay", "paymentasia", "powercash",
-        "trustpayments", "skrill", "neteller", "shift4", "barclays", "barclaycard", "xbo"
+        "trustpayments", "skrill", "neteller", "shift4", "barclays", "barclaycard", "xbo", "payok"
     ]
     for processor in processors:
         if processor in filename_lower:
             return processor
     return "unknown"
+
+
+def read_file_headers(file_path: Path, header_row: int = 0):
+    """Return the column names of a raw file (header row only), or None if it can't be read."""
+    try:
+        if file_path.suffix.lower() in ['.xls', '.xlsx']:
+            df = pd.read_excel(file_path, header=header_row, nrows=0)
+        else:
+            df = pd.read_csv(file_path, header=header_row, nrows=0)
+        return [str(c).strip() for c in df.columns]
+    except Exception as e:
+        logging.error(f"Could not read headers of {file_path}: {e}")
+        return None
+
+
+def file_has_required_columns(file_path: Path, config: dict) -> bool:
+    """Confirm a file's content matches the processor by checking for its identifying columns."""
+    required = config.get("required_columns")
+    if not required:
+        return True
+    columns = read_file_headers(file_path, config.get("header_row") or 0)
+    if columns is None:
+        return False
+    missing = [c for c in required if c not in columns]
+    if missing:
+        logging.warning(f"{file_path.name} is missing identifying columns {missing}")
+        return False
+    return True
 
 
 def extract_date_from_file(file_path: Path, date_column: str = None, header_row: int = 0, processor=None, config=None):
@@ -356,7 +409,7 @@ def extract_date_from_file(file_path: Path, date_column: str = None, header_row:
     if not date_column:
         return None
     try:
-        if file_path.suffix in ['.xls', '.xlsx']:
+        if file_path.suffix.lower() in ['.xls', '.xlsx']:
             try:
                 df = pd.read_excel(file_path, engine='openpyxl', header=header_row)
             except Exception as e:
@@ -432,6 +485,10 @@ def rename_raw_file(file_path: Path, forced_date: str = None):
     for processor, config, match in potential_processors:
         processor_original = config.get("processor", processor)
         try:
+            if not config.get("is_renamed") and not file_has_required_columns(file_path, config):
+                logging.warning(f"{filename} matched the {processor_original} filename pattern but its content "
+                                f"does not look like a {processor_original} file, skipping")
+                continue
             date_str = None
             if config.get("is_renamed"):
                 type_group = config.get("type_group")

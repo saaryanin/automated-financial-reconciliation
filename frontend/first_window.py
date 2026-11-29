@@ -152,10 +152,13 @@ class ReconciliationWindow(QWidget):
             return "crm"
         if "transactionlog" in filename_lower:
             return "powercash"
+        if "transaction order" in filename_lower:
+            return "payok"
         processors = [
             "safecharge", "safechargeuk", "bitpay", "ezeebill", "paypal", "zotapay", "paymentasia", "powercash",
             "trustpayments", "paysafe", "skrill", "neteller", "shift4", "barclays", "barclaycard",
-            "xbo"   # ← NEW: full xbo support (ROW)
+            "xbo",   # ← NEW: full xbo support (ROW)
+            "payok"
         ]
         for processor in processors:
             if processor in filename_lower:
@@ -631,7 +634,8 @@ class ReconciliationWindow(QWidget):
         row_processors = [
             'paypal', 'safecharge', 'powercash', 'shift4', 'skrill', 'neteller',
             'trustpayments', 'zotapay', 'bitpay', 'ezeebill', 'paymentasia', 'bridgerpay',
-            'xbo'   # ← NEW: xbo is now fully supported
+            'xbo',   # ← NEW: xbo is now fully supported
+            'payok'
         ]
         uk_processors = [
             'safechargeuk', 'barclays', 'barclaycard'

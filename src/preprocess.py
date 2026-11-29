@@ -71,6 +71,8 @@ PSP_NAME_MAP = {
     'bridgerpay': 'bridgerpay',
     'xbo': 'xbo',
     'XBO': 'xbo',
+    'payok': 'payok',
+    'pay ok': 'payok',
     # Add any other known aliases as needed
 }
 
@@ -388,6 +390,38 @@ def standardize_processor_columns_deposits(df: pd.DataFrame, processor: str) -> 
             df['date'] = pd.to_datetime(df['date'], errors='coerce', utc=True).dt.tz_localize(None)
             df['date'] = df['date'].dt.strftime('%Y-%m-%d %H:%M:%S')
         return df
+
+    elif processor == "payok":
+        # PAYOK "Transaction Order" export. Only paid orders count as deposits
+        # ("Unpaid" rows are abandoned payment attempts).
+        df = df[
+            (df["Transaction Type"].astype(str).str.strip().str.lower() == "payment") &
+            (df["Order Status"].astype(str).str.strip().str.lower() == "success")
+        ].copy()
+        if df.empty:
+            return df
+        df = df.rename(columns={
+            "PAYOK Order ID": "transaction_id",
+            "Payment Amount": "amount",
+            "Currency": "currency",
+        })
+        # Amounts come as text with thousands separators (e.g. "9,786.06")
+        df["amount"] = abs(pd.to_numeric(df["amount"].astype(str).str.replace(",", "", regex=False),
+                                         errors="coerce").fillna(0))
+        # Dates are DD-MM-YYYY HH:MM:SS - parse with the exact format so 12-11 is 12 Nov, not 11 Dec.
+        # Use the completion time; fall back to the request time if it is missing.
+        complete = pd.to_datetime(df["Complete time"], format="%d-%m-%Y %H:%M:%S", errors="coerce")
+        request = pd.to_datetime(df["Request Time"], format="%d-%m-%Y %H:%M:%S", errors="coerce")
+        df["date"] = complete.fillna(request).dt.strftime("%Y-%m-%d %H:%M:%S")
+        # PAYOK gives no customer details ("Payer" is empty), so these stay blank
+        df["email"] = ""
+        df["first_name"] = ""
+        df["last_name"] = ""
+        df["last_4digits"] = ""
+        df["processor_name"] = processor
+        keep_cols = ["date", "transaction_id", "amount", "currency", "email",
+                     "first_name", "last_name", "last_4digits", "processor_name"]
+        df = df[keep_cols]
 
     # Common cleanup
     if 'transaction_id' in df:
@@ -756,6 +790,11 @@ def standardize_processor_columns_withdrawals(df: pd.DataFrame, processor: str) 
         print("XBO withdrawals intentionally left unmatched (CRM side only)")
         return pd.DataFrame()
 
+    elif processor == "payok":
+        # PAYOK exports seen so far only contain "Payment" (deposit) rows; payouts are not handled yet
+        print("PAYOK withdrawals not supported yet (only deposit 'Payment' rows exist in PAYOK exports)")
+        return pd.DataFrame()
+
     elif processor in ["barclays", "barclaycard"]:
         df = df[df["Current Status"].str.lower() == "captured"]
         df = df[df["Trans Type Code"].str.lower() == "refund"]
@@ -1111,6 +1150,8 @@ def load_processor_file(filepath: str, processor_name: str, save_clean=False, tr
         "ID of the corresponding Skrill transaction": str,
         "ID of the corresponding Neteller transaction": str,
         'Pan': str,
+        "PAYOK Order ID": str,  # 19-digit ID - keep as text so it is never rounded or shown as 2.02E+18
+        "Merchant Order ID": str,
     }
     skip = 15 if processor_name.lower() == "ezeebill" else 11 if processor_name.lower() in ["safecharge",
                                                                                             "safechargeuk"] else 4 if processor_name.lower() == "barclays" else 0

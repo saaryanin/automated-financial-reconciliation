@@ -168,6 +168,20 @@ PROCESSOR_PATTERNS = {
         "required_columns": ["PAYOK Order ID", "Merchant ID", "Merchant Order ID", "Request Time", "Order Status"],
         "header_row": 0
     },
+    "sinterio": {
+        # S-interio export: transactions_<start YYYYMMDDHHMM>_<end YYYYMMDDHHMM>.xlsx
+        # (e.g. transactions_202611120000_202611122359.xlsx). The date is taken from the END of the range.
+        # Two 12-digit groups, so it never collides with skrill/neteller "transactions_<digits>.csv".
+        "pattern": r"(?i)transactions_\d{12}_(\d{8})\d{4}(?:\s*\(\d+\))?(?i:\.csv|\.xlsx|\.xls)",
+        "date_format": "%Y%m%d",
+        "date_group": 1,
+        "type_group": None,
+        "date_column": "Transaction Date",
+        # Columns that must exist in the file to confirm it really is an S-interio export
+        "required_columns": ["Payment Public ID", "Merchant Order ID", "MID", "Transaction Date",
+                             "Type", "Status", "Payer Return URL"],
+        "header_row": 0
+    },
     "crm": {
         "pattern": r"(?i)crm_(\d{4}-\d{2}-\d{2})(?i:\.csv|\.xlsx|\.xls)",
         "date_format": "%Y-%m-%d",
@@ -331,6 +345,16 @@ PROCESSOR_PATTERNS.update({
         "header_row": None,
         "dest_dir": None
     },
+    "sinterio_renamed": {
+        "pattern": r"sinterio_(\d{4}-\d{2}-\d{2})(?i:\.csv|\.xlsx|\.xls)",
+        "date_format": "%Y-%m-%d",
+        "is_renamed": True,
+        "processor": "sinterio",
+        "type_group": None,
+        "date_column": None,
+        "header_row": None,
+        "dest_dir": None
+    },
     "xbo_renamed": {
         "pattern": r"xbo_(\d{4}-\d{2}-\d{2})(?i:\.csv|\.xlsx|\.xls)",
         "date_format": "%Y-%m-%d",
@@ -361,9 +385,11 @@ def detect_processor_from_name(filename):
         return "xbo"
     if "transaction order" in filename_lower:
         return "payok"
+    if re.match(r"transactions_\d{12}_\d{12}", filename_lower) or "s-interio" in filename_lower:
+        return "sinterio"
     processors = [
         "safecharge", "safechargeuk", "bitpay", "ezeebill", "paypal", "zotapay", "paymentasia", "powercash",
-        "trustpayments", "skrill", "neteller", "shift4", "barclays", "barclaycard", "xbo", "payok"
+        "trustpayments", "skrill", "neteller", "shift4", "barclays", "barclaycard", "xbo", "payok", "sinterio"
     ]
     for processor in processors:
         if processor in filename_lower:

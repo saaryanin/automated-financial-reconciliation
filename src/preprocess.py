@@ -73,6 +73,9 @@ PSP_NAME_MAP = {
     'XBO': 'xbo',
     'payok': 'payok',
     'pay ok': 'payok',
+    's-interio': 'sinterio',
+    's interio': 'sinterio',
+    'sinterio': 'sinterio',
     # Add any other known aliases as needed
 }
 
@@ -420,6 +423,43 @@ def standardize_processor_columns_deposits(df: pd.DataFrame, processor: str) -> 
         df["last_4digits"] = ""
         df["processor_name"] = processor
         keep_cols = ["date", "transaction_id", "amount", "currency", "email",
+                     "first_name", "last_name", "last_4digits", "processor_name"]
+        df = df[keep_cols]
+
+    elif processor == "sinterio":
+        # S-interio logs every step of a payment as its own row (redirect -> sale/waiting -> sale/success|fail).
+        # Only the final "sale" + "success" row is a real deposit. Test transactions are excluded.
+        df = df[
+            (df["Type"].astype(str).str.strip().str.lower() == "sale") &
+            (df["Status"].astype(str).str.strip().str.lower() == "success")
+        ].copy()
+        if "TEST" in df.columns:
+            df = df[df["TEST"].astype(str).str.strip().str.lower() != "yes"]
+        df = df.drop_duplicates(subset=["Payment Public ID"])
+        if df.empty:
+            return df
+        # Description is "BGP" + 8-digit TP account + BridgerPay reference (same layout as Barclays)
+        df["tp"] = df["Description"].astype(str).apply(
+            lambda x: re.search(r'BGP(\d{6,8})6', x).group(1) if re.search(r'BGP(\d{6,8})6', x) else None)
+        df = df.rename(columns={
+            "Payment Public ID": "transaction_id",
+            "Transaction Date": "date",
+            "Amount": "amount",
+            "Currency": "currency",
+            "Payer Email": "email",
+        })
+        df["amount"] = abs(pd.to_numeric(df["amount"].astype(str).str.replace(",", "", regex=False),
+                                         errors="coerce").fillna(0))
+        # Dates are already YYYY-MM-DD HH:MM:SS - parse as ISO (no day/month flip)
+        df["date"] = pd.to_datetime(df["date"], format="%Y-%m-%d %H:%M:%S", errors="coerce").dt.strftime(
+            "%Y-%m-%d %H:%M:%S")
+        df["email"] = df["email"].fillna("").astype(str).str.strip().str.lower()
+        name_split = df["Payer Name"].fillna("").astype(str).str.strip().str.split(n=1, expand=True)
+        df["first_name"] = name_split[0].fillna("") if 0 in name_split.columns else ""
+        df["last_name"] = name_split[1].fillna("") if 1 in name_split.columns else ""
+        df["last_4digits"] = ""
+        df["processor_name"] = processor
+        keep_cols = ["date", "transaction_id", "tp", "amount", "currency", "email",
                      "first_name", "last_name", "last_4digits", "processor_name"]
         df = df[keep_cols]
 
@@ -795,6 +835,11 @@ def standardize_processor_columns_withdrawals(df: pd.DataFrame, processor: str) 
         print("PAYOK withdrawals not supported yet (only deposit 'Payment' rows exist in PAYOK exports)")
         return pd.DataFrame()
 
+    elif processor == "sinterio":
+        # S-interio exports seen so far only contain "sale" and "redirect" rows; payouts are not handled yet
+        print("S-interio withdrawals not supported yet (only 'sale' rows exist in S-interio exports)")
+        return pd.DataFrame()
+
     elif processor in ["barclays", "barclaycard"]:
         df = df[df["Current Status"].str.lower() == "captured"]
         df = df[df["Trans Type Code"].str.lower() == "refund"]
@@ -1152,6 +1197,8 @@ def load_processor_file(filepath: str, processor_name: str, save_clean=False, tr
         'Pan': str,
         "PAYOK Order ID": str,  # 19-digit ID - keep as text so it is never rounded or shown as 2.02E+18
         "Merchant Order ID": str,
+        "Payment Public ID": str,
+        "Description": str,
     }
     skip = 15 if processor_name.lower() == "ezeebill" else 11 if processor_name.lower() in ["safecharge",
                                                                                             "safechargeuk"] else 4 if processor_name.lower() == "barclays" else 0

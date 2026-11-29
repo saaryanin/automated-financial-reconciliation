@@ -91,6 +91,7 @@ row_processors = [
     "bridgerpay",
     "xbo",
     "payok",
+    "sinterio",
 ]
 uk_processors = ["safechargeuk", "barclays", "barclaycard"]
 

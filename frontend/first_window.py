@@ -158,7 +158,8 @@ class ReconciliationWindow(QWidget):
             "safecharge", "safechargeuk", "bitpay", "ezeebill", "paypal", "zotapay", "paymentasia", "powercash",
             "trustpayments", "paysafe", "skrill", "neteller", "shift4", "barclays", "barclaycard",
             "xbo",   # ← NEW: full xbo support (ROW)
-            "payok"
+            "payok",
+            "sinterio"
         ]
         for processor in processors:
             if processor in filename_lower:
@@ -635,7 +636,8 @@ class ReconciliationWindow(QWidget):
             'paypal', 'safecharge', 'powercash', 'shift4', 'skrill', 'neteller',
             'trustpayments', 'zotapay', 'bitpay', 'ezeebill', 'paymentasia', 'bridgerpay',
             'xbo',   # ← NEW: xbo is now fully supported
-            'payok'
+            'payok',
+            'sinterio'
         ]
         uk_processors = [
             'safechargeuk', 'barclays', 'barclaycard'

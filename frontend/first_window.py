@@ -455,7 +455,7 @@ class ReconciliationWindow(QWidget):
 
         # CRM shift time selector (below the date). The CRM shift timing isn't consistent,
         # so the user chooses it. Default is 22:00.
-        shift_label = QLabel("CRM Shift")
+        shift_label = QLabel("CRM Shift Timing")
         shift_label.setStyleSheet("font-size: 12px;")
         shift_layout = QHBoxLayout()
         # Exclusive group: checking one radio unchecks the other

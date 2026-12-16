@@ -1169,7 +1169,13 @@ def process_files_in_parallel(file_paths, processor_names=None, is_crm=False, sa
                 futures.append(executor.submit(load_processor_file, str(path), p_name, save_clean,
                                                transaction_type=transaction_type,
                                                processed_processor_dir=processed_processor_dir, regulation=regulation))
-        results = [f.result() for f in futures]
+        results = []
+        for i, f in zip(valid_indices, futures):
+            try:
+                results.append(f.result())
+            except Exception as e:
+                # Name the file so the user knows which one failed
+                raise RuntimeError(f"Could not read {Path(file_paths[i]).name}: {e}") from e
     return results
 
 
@@ -1177,16 +1183,8 @@ def process_files_in_parallel(file_paths, processor_names=None, is_crm=False, sa
 # Processor File Loader
 # ----------------------------
 
-def load_processor_file(filepath: str, processor_name: str, save_clean=False, transaction_type="deposit",
-                        processed_processor_dir=None, regulation: str = None) -> pd.DataFrame:
-    """
-    Load and process a processor file.
-    """
-    processed_processor_dir = processed_processor_dir or config.PROCESSED_PROCESSOR_DIR
-    print(f"Using processed_processor_dir for load_processor_file: {processed_processor_dir}")
-    # Check if file exists before processing
-    if not Path(filepath).exists():
-        return None  # Return None instead of raising error
+def read_raw_processor_file(filepath, processor_name: str) -> pd.DataFrame:
+    """Read a raw processor file into a DataFrame (shared by processing and the Start Processing check)."""
     ext = Path(filepath).suffix.lower()
     dtype = {
         "Transaction ID": str,
@@ -1203,12 +1201,24 @@ def load_processor_file(filepath: str, processor_name: str, save_clean=False, tr
     skip = 15 if processor_name.lower() == "ezeebill" else 11 if processor_name.lower() in ["safecharge",
                                                                                             "safechargeuk"] else 4 if processor_name.lower() == "barclays" else 0
     if ext == ".csv":
-        df = pd.read_csv(filepath, dtype=dtype, encoding="utf-8-sig", skiprows=skip)
+        return pd.read_csv(filepath, dtype=dtype, encoding="utf-8-sig", skiprows=skip)
     elif ext in [".xlsx", ".xls"]:
         engine = 'xlrd' if ext == ".xls" else 'openpyxl'
-        df = pd.read_excel(filepath, dtype=dtype, skiprows=skip, engine=engine)
-    else:
-        raise ValueError("Unsupported file type")
+        return pd.read_excel(filepath, dtype=dtype, skiprows=skip, engine=engine)
+    raise ValueError("Unsupported file type")
+
+
+def load_processor_file(filepath: str, processor_name: str, save_clean=False, transaction_type="deposit",
+                        processed_processor_dir=None, regulation: str = None) -> pd.DataFrame:
+    """
+    Load and process a processor file.
+    """
+    processed_processor_dir = processed_processor_dir or config.PROCESSED_PROCESSOR_DIR
+    print(f"Using processed_processor_dir for load_processor_file: {processed_processor_dir}")
+    # Check if file exists before processing
+    if not Path(filepath).exists():
+        return None  # Return None instead of raising error
+    df = read_raw_processor_file(filepath, processor_name)
     print(f"Loaded raw file for {processor_name} {transaction_type}: shape {df.shape}, columns {df.columns.tolist()}")
     if transaction_type == "deposit":
         df_clean = standardize_processor_columns_deposits(df, processor_name)

@@ -44,6 +44,7 @@ import re
 from src.config import RATES_DIR, RAW_ATTACHED_FILES, setup_dirs_for_reg
 from src.files_renamer import PROCESSOR_PATTERNS
 from src.shifts_handler import set_cutoff_hour, DEFAULT_CUTOFF_HOUR
+from src.attachment_check import check_attached_files
 import sys
 
 
@@ -588,6 +589,56 @@ class ReconciliationWindow(QWidget):
             if view:
                 QTimer.singleShot(0, lambda: view.verticalScrollBar().setValue(0))
 
+    def _confirm_attached_files(self, attached_files, selected_date):
+        """Run the attachment check. Returns True to go on with processing, False to stop."""
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            problems = check_attached_files(attached_files, selected_date)
+        finally:
+            QApplication.restoreOverrideCursor()
+        if not problems:
+            return True
+
+        lines = "\n".join(f"• {name}\n    {reason[:1].upper() + reason[1:]}" for name, reason, _ in problems)
+        problem_names = {name for name, _, _ in problems}
+        crm_problem = any(is_crm for _, _, is_crm in problems)
+        usable_processors = [f for f in self.processor_files if os.path.basename(f) not in problem_names]
+
+        msg = QMessageBox(self)
+        msg.setIcon(QMessageBox.Warning)
+        msg.setWindowTitle("Some files can't be used")
+        if crm_problem or not usable_processors:
+            reason = "the CRM file" if crm_problem else "at least one processor file"
+            msg.setText(
+                f"These files can't be used:\n\n{lines}\n\n"
+                f"Processing needs {reason}, so it can't start. "
+                f"Click Reset and attach the corrected files."
+            )
+            msg.setStandardButtons(QMessageBox.Ok)
+            msg.exec_()
+            return False
+
+        msg.setText(
+            f"These files would be left out of processing:\n\n{lines}\n\n"
+            f"Continue without them? Or click Cancel, then Reset, and attach the corrected files."
+        )
+        continue_btn = msg.addButton("Continue Without Them", QMessageBox.AcceptRole)
+        cancel_btn = msg.addButton("Cancel", QMessageBox.RejectRole)
+        msg.setDefaultButton(cancel_btn)
+        msg.exec_()
+        if msg.clickedButton() is not continue_btn:
+            return False
+
+        # Drop the problem files so the renamer and processing don't pick them up
+        for file_path in list(self.processor_files):
+            if os.path.basename(file_path) in problem_names:
+                if os.path.exists(file_path):
+                    os.remove(file_path)
+                self.processor_files.remove(file_path)
+                self.moved_files.discard(os.path.basename(file_path))
+        print(f"Continuing without: {sorted(problem_names)}")
+        return True
+
     def show_warning(self, title, text):
         msg = QMessageBox(self)
         msg.setIcon(QMessageBox.NoIcon)
@@ -682,6 +733,10 @@ class ReconciliationWindow(QWidget):
             return
 
         selected_date = QDate.fromString(self.date_lineedit.text(), "dd/MM/yyyy").toString("yyyy-MM-dd")
+        # Check every attached file up front, so a file that would be left out or can't be read
+        # is reported now instead of being silently skipped during processing.
+        if not self._confirm_attached_files(attached_files, selected_date):
+            return
         set_cutoff_hour(self.shift_group.checkedId())
         row_processors = [
             'paypal', 'safecharge', 'powercash', 'shift4', 'skrill', 'neteller',

@@ -493,27 +493,27 @@ def get_regulation_from_processor(processor_name: str) -> str:
     return "row"
 
 
-def rename_raw_file(file_path: Path, forced_date: str = None):
+def plan_raw_file(file_path: Path, forced_date: str = None):
     """
-    Detect processor, extract date and type, rename, and move the file to regulation-specific dir.
-    - For CRM, use copy to duplicate to both regulations, then remove original if successful.
-    - Returns True if renamed or moved, False otherwise.
+    Work out where a raw file should go, without touching it.
+    Returns (plans, reason): plans is a list of candidates in the order they should be tried,
+    each {"processor", "new_name", "regulations", "is_crm"}; reason explains why there are none.
+    Shared by the renamer and the pre-check at Start Processing so both always agree.
     """
     filename = file_path.name.lower()
-    potential_processors = []
+    plans = []
+    reasons = []
     for processor, config in PROCESSOR_PATTERNS.items():
         match = re.match(config["pattern"], filename)
-        if match:
-            potential_processors.append((processor, config, match))
-    if not potential_processors:
-        logging.warning(f"No pattern match for {filename}, leaving in {INCOMING_DIR}. Available patterns: {list(PROCESSOR_PATTERNS.keys())}")
-        return False
-    for processor, config, match in potential_processors:
+        if not match:
+            continue
         processor_original = config.get("processor", processor)
         try:
             if not config.get("is_renamed") and not file_has_required_columns(file_path, config):
                 logging.warning(f"{filename} matched the {processor_original} filename pattern but its content "
                                 f"does not look like a {processor_original} file, skipping")
+                reasons.append(f"its name looks like a {processor_original} file, but its columns don't match "
+                               f"a {processor_original} report (or it couldn't be opened)")
                 continue
             date_str = None
             if config.get("is_renamed"):
@@ -541,12 +541,14 @@ def rename_raw_file(file_path: Path, forced_date: str = None):
                     )
                     if not date_str:
                         logging.warning(f"No date found for {filename} with {processor_original}, skipping")
+                        reasons.append(f"no date could be found in it as a {processor_original} file")
                         continue
             if forced_date:
                 date_str = forced_date
 
             if not date_str and not config.get("is_renamed"):
                 logging.warning(f"No date available for {filename} with {processor_original}, skipping")
+                reasons.append(f"no date could be found for it as a {processor_original} file")
                 continue
 
             if config.get("is_renamed"):
@@ -557,47 +559,81 @@ def rename_raw_file(file_path: Path, forced_date: str = None):
                 else:
                     new_name = f"{processor_original}_{date_str}{file_path.suffix.lower()}" if date_str else file_path.name
 
+            is_crm = "crm" in processor
             if processor == "crm" or processor.endswith("_renamed") and "crm" in processor:
                 regulations = ['row', 'uk']
             else:
-                reg = get_regulation_from_processor(processor_original)
-                regulations = [reg]
-
-            moved = False
-            for reg in regulations:
-                dirs = setup_dirs_for_reg(reg, create=True)
-                if "crm" in processor:
-                    dest_dir = dirs['crm_dir']
-                else:
-                    dest_dir = dirs['processor_dir']
-                dest_path = dest_dir / new_name
-                if dest_path.exists():
-                    logging.warning(f"Destination {dest_path} exists, skipping {filename} for {reg}")
-                    continue
-                if "crm" in processor:
-                    copyfile(str(file_path), str(dest_path))
-                    action = "Copied"
-                else:
-                    move(str(file_path), str(dest_path))
-                    action = "Moved"
-                logging.info(f"{action} {filename} to {dest_path} for {reg.upper()}")
-                moved = True
-            if moved and "crm" in processor and file_path.exists():
-                file_path.unlink()
-                logging.info(f"Removed original CRM file {filename} after copying to both regulations")
-            if moved:
-                return True
+                regulations = [get_regulation_from_processor(processor_original)]
+            plans.append({"processor": processor_original, "new_name": new_name,
+                          "regulations": regulations, "is_crm": is_crm})
         except (ValueError, IndexError) as e:
             logging.error(f"Processing failed for {filename} with {processor_original}: {e}")
-            continue
+            reasons.append(f"it couldn't be processed as a {processor_original} file ({e})")
+
+    # Fallback when a date is given: rename by the name alone (e.g. "crm_..." or a known keyword)
+    if forced_date:
+        processor = detect_processor_from_name(filename)
+        if processor == "crm":
+            plans.append({"processor": "crm", "new_name": f"crm_{forced_date}{file_path.suffix.lower()}",
+                          "regulations": ['row', 'uk'], "is_crm": True})
+        elif processor != "unknown":
+            type_suffix = ""
+            if processor == "paymentasia":
+                if "payout" in filename or "withdrawal" in filename or "withdraw" in filename:
+                    type_suffix = "_withdrawals"
+                else:
+                    type_suffix = "_deposits"
+            plans.append({"processor": processor, "new_name": f"{processor}{type_suffix}_{forced_date}{file_path.suffix.lower()}",
+                          "regulations": [get_regulation_from_processor(processor)], "is_crm": False})
+
+    if plans:
+        return plans, None
+    if not reasons:
+        logging.warning(f"No pattern match for {filename}, leaving in {INCOMING_DIR}. Available patterns: {list(PROCESSOR_PATTERNS.keys())}")
+        return [], "its name doesn't match any known processor or CRM file"
+    return [], "; ".join(reasons)
+
+
+def rename_raw_file(file_path: Path, forced_date: str = None):
+    """
+    Detect processor, extract date and type, rename, and move the file to regulation-specific dir.
+    - For CRM, use copy to duplicate to both regulations, then remove original if successful.
+    - Returns True if renamed or moved, False otherwise.
+    """
+    filename = file_path.name
+    plans, _ = plan_raw_file(file_path, forced_date)
+    for plan in plans:
+        moved = False
+        for reg in plan["regulations"]:
+            dirs = setup_dirs_for_reg(reg, create=True)
+            dest_dir = dirs['crm_dir'] if plan["is_crm"] else dirs['processor_dir']
+            dest_path = dest_dir / plan["new_name"]
+            if dest_path.exists():
+                logging.warning(f"Destination {dest_path} exists, skipping {filename} for {reg}")
+                continue
+            if plan["is_crm"]:
+                copyfile(str(file_path), str(dest_path))
+                action = "Copied"
+            else:
+                move(str(file_path), str(dest_path))
+                action = "Moved"
+            logging.info(f"{action} {filename} to {dest_path} for {reg.upper()}")
+            moved = True
+        if moved and plan["is_crm"] and file_path.exists():
+            file_path.unlink()
+            logging.info(f"Removed original CRM file {filename} after copying to both regulations")
+        if moved:
+            return True
     return False
 
 
 def run_renamer(incoming_dir: Path = INCOMING_DIR, forced_date: str = None):
     """
     Scan incoming_dir for raw files, rename where needed, and move to regulation-specific dirs.
+    Returns the names of files that were left behind (not used).
     """
     renamed_count = 0
+    left_behind = []
     incoming_dir.mkdir(parents=True, exist_ok=True)
     files_found = [str(f) for f in incoming_dir.glob("*.*")]
     logging.info(f"Files found in {incoming_dir}: {files_found}")
@@ -606,48 +642,17 @@ def run_renamer(incoming_dir: Path = INCOMING_DIR, forced_date: str = None):
     for file in incoming_dir.glob("*.*"):
         if file.is_file() and file.suffix.lower() in ['.csv', '.xlsx', '.xls']:
             logging.info(f"Checking file: {file} (suffix: {file.suffix}, lower: {file.suffix.lower()})")
-            renamed = False
             try:
                 if rename_raw_file(file, forced_date=forced_date):
-                    renamed = True
                     renamed_count += 1
+                    continue
             except Exception as e:
                 logging.error(f"Unexpected error processing {file}: {e}")
-            if not renamed and forced_date:
-                filename_lower = file.name.lower()
-                processor = detect_processor_from_name(filename_lower)
-                if processor == "crm":
-                    match = re.match(r"(?i)crm_(\d{4}-\d{2}-\d{2})(?i:\.csv|\.xlsx|\.xls)", filename_lower)
-                    if match and match.group(1) != forced_date:
-                        new_name = f"crm_{forced_date}{file.suffix.lower()}"
-                    else:
-                        new_name = f"crm_{forced_date}{file.suffix.lower()}"
-                    for reg in ['row', 'uk']:
-                        dirs = setup_dirs_for_reg(reg, create=True)
-                        dest_path = dirs['crm_dir'] / new_name
-                        if not dest_path.exists():
-                            copyfile(str(file), str(dest_path))
-                            logging.info(f"Fallback copied CRM {file.name} to {dest_path} for {reg.upper()}")
-                            renamed_count += 1
-                    if file.exists():
-                        file.unlink()
-                        logging.info(f"Removed original CRM file {file.name} after fallback copying")
-                elif processor != "unknown":
-                    type_suffix = ""
-                    if processor == "paymentasia":
-                        if "payout" in filename_lower or "withdrawal" in filename_lower or "withdraw" in filename_lower:
-                            type_suffix = "_withdrawals"
-                        else:
-                            type_suffix = "_deposits"
-                    new_name = f"{processor}{type_suffix}_{forced_date}{file.suffix.lower()}"
-                    reg = get_regulation_from_processor(processor)
-                    dirs = setup_dirs_for_reg(reg, create=True)
-                    dest_path = dirs['processor_dir'] / new_name
-                    if not dest_path.exists():
-                        move(str(file), str(dest_path))
-                        logging.info(f"Fallback renamed {file.name} to {dest_path} for {reg.upper()}")
-                        renamed_count += 1
+            left_behind.append(file.name)
     logging.info(f"Processed {renamed_count} files. Unrecognized files remain in {incoming_dir}.")
+    if left_behind:
+        logging.warning(f"Files NOT used in this run: {left_behind}")
+    return left_behind
 
 
 if __name__ == "__main__":

@@ -7,7 +7,7 @@ Script: shifts_handler.py
 Description: This script processes unmatched shifted deposits that occur after a specified cutoff time for both ROW and UK regulations on a given date. It loads deposit matching files, filters for post-cutoff deposits, calculates the sum of matched amounts by currency using crm_amount, extracts and saves unmatched shifted rows in their raw CRM format by pulling from the original CRM files via transaction_ids, and updates the matching files by removing those shifted rows.
 
 Key Features:
-- Calculates the US Eastern Time-aware cutoff time (9 PM EDT or 10 PM EST) based on the date.
+- Uses a user-selected cutoff time (21:00 or 22:00, default 22:00) chosen in the first window.
 - Loads deposits_matching.xlsx for each regulation, converts crm_date to datetime for accurate filtering of post-cutoff unmatched deposits (match_status==0).
 - Computes sums of crm_amount for matched shifted deposits (match_status==1) grouped by crm_currency, providing a dictionary of matched sums per regulation and currency.
 - Extracts original unmatched shifted rows from raw CRM files using transaction_ids, with processor-specific extraction for IDs like skrill_id or neteller_id; saves these rows without additional computed columns to unmatched_shifted_deposits.xlsx.
@@ -31,7 +31,6 @@ from dateutil.relativedelta import relativedelta
 from src.config import setup_dirs_for_reg, BASE_DIR  # Import BASE_DIR for CRM_DIR
 from src.preprocess import extract_crm_transaction_id  # Adjusted import based on your file name
 from src.utils import categorize_regulation
-from zoneinfo import ZoneInfo
 
 # Define shared CRM_DIR
 CRM_DIR = BASE_DIR / "data" / "crm_reports"
@@ -40,19 +39,29 @@ CRM_DIR = BASE_DIR / "data" / "crm_reports"
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
 
 
-def is_us_dst(date):
-    """Determine if the given date is in US Daylight Saving Time (EDT)."""
-    # Create a naive date at noon and attach US Eastern Time
-    dt = datetime(date.year, date.month, date.day, 12, tzinfo=ZoneInfo("America/New_York"))
-    return bool(dt.dst())  # True = summer time (EDT), False = winter time (EST)
+# CRM shift cutoff hour. The CRM's shift timing isn't consistent (it doesn't reliably
+# follow DST), so the user picks it in the first window. Defaults to 22:00.
+DEFAULT_CUTOFF_HOUR = 22
+_cutoff_hour = DEFAULT_CUTOFF_HOUR
+
+
+def set_cutoff_hour(hour):
+    """Set the CRM shift cutoff hour (21 or 22) chosen by the user."""
+    global _cutoff_hour
+    if hour not in (21, 22):
+        raise ValueError(f"Cutoff hour must be 21 or 22, got {hour}")
+    _cutoff_hour = hour
+    logging.info(f"CRM shift cutoff set to {hour}:00")
+
+
+def get_cutoff_hour():
+    return _cutoff_hour
 
 
 def get_cutoff_time(date_str):
-    """Get the cutoff time for the given date — now follows US DST (21:00 EDT / 22:00 EST)."""
+    """Get the cutoff time for the given date, using the user-selected hour (21:00 or 22:00)."""
     date = datetime.strptime(date_str, "%Y-%m-%d")
-    cutoff_hour = 21 if is_us_dst(date) else 22  # 9 PM summer / 10 PM winter
-    cutoff = date.replace(hour=cutoff_hour, minute=0, second=0, microsecond=0)
-    return cutoff
+    return date.replace(hour=_cutoff_hour, minute=0, second=0, microsecond=0)
 
 
 def load_deposits_matching(date_str, regulation):

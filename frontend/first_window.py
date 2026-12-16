@@ -34,7 +34,7 @@ import shutil
 from PyQt5.QtWidgets import (
     QApplication, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit,
     QPushButton, QGridLayout, QFileDialog, QMessageBox, QCalendarWidget,
-    QToolButton, QSizePolicy, QTableView
+    QToolButton, QSizePolicy, QTableView, QRadioButton, QButtonGroup
 )
 from PyQt5.QtCore import Qt, QDate, QRegExp, QTimer
 from PyQt5.QtGui import QRegExpValidator
@@ -43,6 +43,7 @@ import pandas as pd
 import re
 from src.config import RATES_DIR, RAW_ATTACHED_FILES, setup_dirs_for_reg
 from src.files_renamer import PROCESSOR_PATTERNS
+from src.shifts_handler import set_cutoff_hour, DEFAULT_CUTOFF_HOUR
 import sys
 
 
@@ -260,6 +261,36 @@ class ReconciliationWindow(QWidget):
                 color: #1e90ff;
                 font-weight: bold;
             }
+            #plain-row {
+                background: transparent;
+                padding: 0;
+            }
+            #shift-pill {
+                padding: 10px 14px;
+            }
+            #shift-radio {
+                background: transparent;
+                padding: 0;
+                font-size: 13px;
+                font-weight: 600;
+                color: #2c3e50;
+                spacing: 6px;
+            }
+            #shift-radio::indicator {
+                width: 14px;
+                height: 14px;
+                border-radius: 9px;
+                border: 2px solid #b2bec3;
+                background: #ffffff;
+            }
+            #shift-radio::indicator:hover {
+                border-color: #4a90e2;
+            }
+            #shift-radio::indicator:checked {
+                border: 2px solid #4a90e2;
+                background: qradialgradient(cx:0.5, cy:0.5, radius:0.5, fx:0.5, fy:0.5,
+                    stop:0 #4a90e2, stop:0.45 #4a90e2, stop:0.55 #ffffff, stop:1 #ffffff);
+            }
             #date-button:hover {
                 background: #e1f5fe;
             }
@@ -359,23 +390,17 @@ class ReconciliationWindow(QWidget):
             currency_grid.addWidget(label, i, 0)
             currency_grid.addWidget(input_field, i, 1)
             currency_grid.addWidget(calc_label, i, 2)
+        # Date and CRM shift time sit in the same grid as the rates so they line up
+        # and share the same pill styling (small gap row before them).
+        currency_grid.setRowMinimumHeight(len(rates), 6)
+        self._setup_date_container(currency_grid, len(rates) + 1)
         currency_layout.addLayout(currency_grid)
-
-        self._setup_date_container(currency_layout)
         main_layout.addWidget(currency_section)
 
-    def _setup_date_container(self, currency_layout):
-        date_container = QWidget()
-        date_container.setStyleSheet("""
-            background: #ffffff;
-            padding: 10px;
-            border-radius: 4px;
-            margin: 5px 0;
-        """)
-
+    def _setup_date_container(self, grid, row):
         date_layout = QHBoxLayout()
-        date_label = QLabel("Date:")
-        date_label.setStyleSheet("font-size: 12px; margin-right: 5px;")
+        date_label = QLabel("Date")
+        date_label.setStyleSheet("font-size: 12px;")
         self.date_lineedit = QLineEdit()
         self.date_lineedit.setObjectName("date-lineedit")
         today = QDate.currentDate()
@@ -415,20 +440,45 @@ class ReconciliationWindow(QWidget):
         self.date_button.setText("📅")
         self.date_button.clicked.connect(self.show_calendar_popup)
 
-        date_layout.addWidget(date_label, alignment=Qt.AlignRight)
         date_layout.addWidget(self.date_lineedit)
         date_layout.addWidget(self.date_button)
-        date_layout.setSpacing(2)
+        date_layout.addStretch(1)
+        date_layout.setSpacing(0)
         date_layout.setContentsMargins(0, 0, 0, 0)
 
         date_widget = QWidget()
+        date_widget.setObjectName("plain-row")
         date_widget.setLayout(date_layout)
-        date_container_layout = QVBoxLayout()
-        date_container_layout.addWidget(date_widget, alignment=Qt.AlignHCenter)
-        date_container_layout.setContentsMargins(0, 0, 0, 0)
-        date_container.setLayout(date_container_layout)
+        grid.addWidget(date_label, row, 0)
+        grid.addWidget(date_widget, row, 1, 1, 2)
 
-        currency_layout.addWidget(date_container, alignment=Qt.AlignHCenter)
+        # CRM shift time selector (below the date). The CRM shift timing isn't consistent,
+        # so the user chooses it. Default is 22:00.
+        shift_label = QLabel("CRM Shift")
+        shift_label.setStyleSheet("font-size: 12px;")
+        shift_layout = QHBoxLayout()
+        # Exclusive group: checking one radio unchecks the other
+        self.shift_group = QButtonGroup(self)
+        self.shift_group.setExclusive(True)
+        for hour in (21, 22):
+            radio = QRadioButton(f"{hour}:00")
+            radio.setObjectName("shift-radio")
+            radio.setCursor(Qt.PointingHandCursor)
+            self.shift_group.addButton(radio, hour)
+            shift_layout.addWidget(radio)
+        self._reset_shift_time()
+        shift_layout.addStretch(1)
+        shift_layout.setSpacing(24)
+        shift_layout.setContentsMargins(8, 0, 0, 0)
+        # The holder keeps the app's gradient pill look, like the labels beside it
+        shift_widget = QWidget()
+        shift_widget.setObjectName("shift-pill")
+        shift_widget.setLayout(shift_layout)
+        grid.addWidget(shift_label, row + 1, 0)
+        grid.addWidget(shift_widget, row + 1, 1, 1, 2)
+
+    def _reset_shift_time(self):
+        self.shift_group.button(DEFAULT_CUTOFF_HOUR).setChecked(True)
 
     def _setup_file_section(self, main_layout):
         file_section = QWidget()
@@ -632,6 +682,7 @@ class ReconciliationWindow(QWidget):
             return
 
         selected_date = QDate.fromString(self.date_lineedit.text(), "dd/MM/yyyy").toString("yyyy-MM-dd")
+        set_cutoff_hour(self.shift_group.checkedId())
         row_processors = [
             'paypal', 'safecharge', 'powercash', 'shift4', 'skrill', 'neteller',
             'trustpayments', 'zotapay', 'bitpay', 'ezeebill', 'paymentasia', 'bridgerpay',
@@ -787,6 +838,7 @@ class ReconciliationWindow(QWidget):
         self.date_lineedit.setText(date_str)
         self.valid_date_str = date_str
         self.calendar.setSelectedDate(yesterday)
+        self._reset_shift_time()
 
         if self.crm_file and os.path.exists(self.crm_file):
             os.remove(self.crm_file)

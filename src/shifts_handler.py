@@ -10,8 +10,8 @@ Key Features:
 - Uses a user-selected cutoff time (21:00 or 22:00, default 22:00) chosen in the first window.
 - Loads deposits_matching.xlsx for each regulation, converts crm_date to datetime for accurate filtering of post-cutoff unmatched deposits (match_status==0).
 - Computes sums of crm_amount for matched shifted deposits (match_status==1) grouped by crm_currency, providing a dictionary of matched sums per regulation and currency.
-- Extracts original unmatched shifted rows from raw CRM files using transaction_ids, with processor-specific extraction for IDs like skrill_id or neteller_id; saves these rows without additional computed columns to unmatched_shifted_deposits.xlsx.
-- Removes the shifted unmatched rows from the original matching file by dropping corresponding indices and saves the updated file.
+- Extracts original unmatched shifted rows from the regulation's raw CRM file using transaction_ids, extracting each row's ID with its own processor's pattern; saves these rows in raw CRM format to unmatched_shifted_deposits.xlsx, which the next business day's run appends to its CRM data.
+- Removes the shifted rows that were saved from the matching file; rows that can't be found in the raw CRM stay in the matching file with a warning.
 - Handles logging for key actions, warnings for missing files or columns (e.g., crm_date, crm_amount), and errors during file operations.
 - Edge cases: Skips processing if matching file is missing or empty; ensures date consistency by using the file's extracted date; supports both ROW and UK regulations independently.
 
@@ -20,7 +20,7 @@ Dependencies:
 - datetime and timedelta (for date and cutoff calculations)
 - pandas (for DataFrame loading, filtering, grouping, and saving)
 - relativedelta (from dateutil) (for potential date adjustments, though not directly used in core logic)
-- src.config (for setup_dirs_for_reg and BASE_DIR constants)
+- src.config (for setup_dirs_for_reg)
 - src.preprocess (for extract_crm_transaction_id function)
 - src.utils (for categorize_regulation function)
 """
@@ -28,12 +28,9 @@ import logging
 from datetime import datetime
 import pandas as pd
 from dateutil.relativedelta import relativedelta
-from src.config import setup_dirs_for_reg, BASE_DIR  # Import BASE_DIR for CRM_DIR
+from src.config import setup_dirs_for_reg
 from src.preprocess import extract_crm_transaction_id  # Adjusted import based on your file name
 from src.utils import categorize_regulation
-
-# Define shared CRM_DIR
-CRM_DIR = BASE_DIR / "data" / "crm_reports"
 
 # Configure logging
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
@@ -76,7 +73,7 @@ def load_deposits_matching(date_str, regulation):
             f"Deposits matching file not found for {regulation} on {date_str}"
         )
         return pd.DataFrame()
-    df = pd.read_excel(matching_path)
+    df = pd.read_excel(matching_path, dtype={"crm_transaction_id": str})
     if "crm_date" not in df.columns:
         logging.error(f"No 'crm_date' column in {regulation} deposits_matching file")
         return pd.DataFrame()
@@ -127,7 +124,7 @@ def update_matching_file(matching_path, shifted_unmatched_ids):
     if not shifted_unmatched_ids:
         logging.info("No shifted unmatched IDs to remove from matching file")
         return
-    df = pd.read_excel(matching_path)
+    df = pd.read_excel(matching_path, dtype={"crm_transaction_id": str})
     if "crm_transaction_id" not in df.columns:
         logging.warning(
             "'crm_transaction_id' column not found in matching file; skipping update"
@@ -142,8 +139,20 @@ def update_matching_file(matching_path, shifted_unmatched_ids):
     )
 
 
+def _crm_ids_for_processor(comments, processor):
+    """Extract transaction IDs from CRM 'Internal Comment' values the same way preprocessing does."""
+    if processor == "bridgerpay":
+        return comments.astype(str).str.strip()
+    return comments.apply(
+        lambda c: extract_crm_transaction_id(c, processor) if pd.notna(c) else None
+    )
+
+
 def save_unmatched_shifted(shifted_df, date_str, regulation):
-    """Save unmatched shifted deposits in the raw CRM file format using transaction IDs and update matching file."""
+    """Save unmatched shifted deposits in the raw CRM file format and remove them from the matching file.
+
+    The saved file is picked up by the next business day's run (reports_creator), which appends
+    these raw CRM rows to that day's CRM data, so it must keep the raw CRM columns."""
     if shifted_df.empty:
         logging.info("No unmatched shifted deposits to save")
         return []
@@ -151,24 +160,19 @@ def save_unmatched_shifted(shifted_df, date_str, regulation):
     if unmatched_shifted.empty:
         logging.info("No unmatched shifted deposits to save")
         return []
-    # Extract transaction_ids from unmatched shifted shifted deposits (crm_transaction_id column)
-    transaction_ids = [
-        tid
-        for tid in unmatched_shifted["crm_transaction_id"]
-        if pd.notna(tid)
-    ]
-    # Load raw CRM file (shared)
-    crm_file = CRM_DIR / f"crm_{date_str}.xlsx"
+    unmatched_shifted = unmatched_shifted[unmatched_shifted["crm_transaction_id"].notna()]
+    dirs = setup_dirs_for_reg(regulation.lower())
+    unmatched_path = dirs["lists_dir"] / date_str / f"{regulation.lower()}_unmatched_shifted_deposits.xlsx"
+    matching_path = dirs["lists_dir"] / date_str / f"{regulation.lower()}_deposits_matching.xlsx"
+
+    # The renamer places the CRM file in the regulation's own crm_reports folder
+    crm_file = dirs["crm_dir"] / f"crm_{date_str}.xlsx"
     if not crm_file.exists():
-        logging.error(f"Raw CRM file not found for {date_str}")
-        dirs = setup_dirs_for_reg(regulation.lower())
-        unmatched_path = (
-            dirs["lists_dir"]
-            / date_str
-            / f"{regulation.lower()}_unmatched_shifted_deposits.xlsx"
+        logging.error(
+            f"Raw CRM file not found at {crm_file}; shifted deposits for {regulation} "
+            f"can't be saved for the next day and are left in the matching file"
         )
-        unmatched_shifted.to_excel(unmatched_path, index=False)
-        return transaction_ids
+        return []
     crm_df = pd.read_excel(crm_file)
     crm_df.columns = crm_df.columns.str.strip()
     crm_df["regulation"] = crm_df["Site (Account) (Account)"].apply(categorize_regulation)
@@ -179,62 +183,46 @@ def save_unmatched_shifted(shifted_df, date_str, regulation):
     else:  # 'row'
         row_regs = ["mauritius", "cyprus", "australia"]
         deposit_df = deposit_df[deposit_df["regulation"].isin(row_regs)]
-    # Extract transaction_id from Internal Comment using the processor from deposits_matching
-    processor_name = (
-        unmatched_shifted["crm_processor_name"].iloc[0].lower()
-        if "crm_processor_name" in unmatched_shifted.columns
-        and not unmatched_shifted.empty
-        else "crm"
-    )
-    deposit_df.loc[:, "transaction_id"] = deposit_df["Internal Comment"].apply(
-        lambda x: extract_crm_transaction_id(x, processor_name) if pd.notna(x) else None
-    )
-    # Match transaction_ids
-    unmatched_crm_rows = deposit_df[
-        deposit_df["transaction_id"].isin(transaction_ids)
-    ]
-    if unmatched_crm_rows.empty:
-        logging.warning("No matching CRM rows found for unmatched shifted deposits")
-        dirs = setup_dirs_for_reg(regulation.lower())
-        unmatched_path = (
-            dirs["lists_dir"]
-            / date_str
-            / f"{regulation.lower()}_unmatched_shifted_deposits.xlsx"
+
+    # Match each shifted row back to the raw CRM using its own processor's ID pattern
+    # (shifted rows can come from several processors).
+    found_mask = pd.Series(False, index=deposit_df.index)
+    found_ids = set()
+    for processor, group in unmatched_shifted.groupby(
+        unmatched_shifted["crm_processor_name"].astype(str).str.lower()
+    ):
+        wanted = set(group["crm_transaction_id"].astype(str))
+        crm_ids = _crm_ids_for_processor(deposit_df["Internal Comment"], processor).astype(str)
+        hits = crm_ids.isin(wanted)
+        found_mask |= hits
+        found_ids |= set(crm_ids[hits]) & wanted
+    missing = set(unmatched_shifted["crm_transaction_id"].astype(str)) - found_ids
+    if missing:
+        logging.warning(
+            f"{len(missing)} shifted {regulation} deposits not found in the raw CRM file; "
+            f"left in the matching file: {sorted(missing)}"
         )
-        unmatched_shifted.to_excel(unmatched_path, index=False)
-        return transaction_ids
-    # Remove unwanted columns
+    if not found_ids:
+        return []
+
+    unmatched_crm_rows = deposit_df[found_mask]
+    # Remove unwanted columns and computed ones, keep the raw CRM format
     columns_to_remove = [
         "(Do Not Modify) Monetary Transaction",
         "(Do Not Modify) Row Checksum",
         "(Do Not Modify) Modified On",
-        "transaction_id",
+        "regulation",
     ]
     unmatched_crm_rows = unmatched_crm_rows.drop(
-        columns=[
-            col for col in columns_to_remove if col in unmatched_crm_rows.columns
-        ]
+        columns=[col for col in columns_to_remove if col in unmatched_crm_rows.columns]
     )
-    # Drop computed columns like 'regulation' before saving
-    unmatched_crm_rows = unmatched_crm_rows.drop(columns=["regulation"], errors="ignore")
-    # Save in the raw CRM format without modification
-    dirs = setup_dirs_for_reg(regulation.lower())
-    unmatched_path = (
-        dirs["lists_dir"]
-        / date_str
-        / f"{regulation.lower()}_unmatched_shifted_deposits.xlsx"
-    )
-    unmatched_crm_rows = unmatched_crm_rows.drop(columns=["regulation"], errors="ignore")
     unmatched_crm_rows.to_excel(unmatched_path, index=False)
-    logging.info(f"Unmatched shifted deposits saved to {unmatched_path} in raw CRM format")
-    # Update the matching file to remove these rows
-    matching_path = (
-        dirs["lists_dir"]
-        / date_str
-        / f"{regulation.lower()}_deposits_matching.xlsx"
+    logging.info(
+        f"{len(unmatched_crm_rows)} unmatched shifted deposits saved to {unmatched_path} in raw CRM format"
     )
-    update_matching_file(matching_path, transaction_ids)
-    return transaction_ids
+    # Only remove the rows that were actually saved for the next day
+    update_matching_file(matching_path, found_ids)
+    return sorted(found_ids)
 
 
 def main(date_str):

@@ -50,6 +50,28 @@ from src.files_renamer import run_renamer
 import sys
 
 
+def normalize_psp_names(crm_df, regulation):
+    """Normalize raw CRM 'PSP name' values to the internal processor names (lowercase, mapped,
+    UK safecharge -> safechargeuk, Neteller/XBO overrides from Method of Payment)."""
+    crm_df = crm_df.copy()
+    crm_df["PSP name"] = (
+        crm_df["PSP name"].astype(str).str.strip().str.lower().replace(PSP_NAME_MAP)
+    )
+    if regulation == "uk":
+        crm_df["PSP name"] = crm_df["PSP name"].replace({"safecharge": "safechargeuk"})
+
+    # Neteller and XBO overrides
+    if "Method of Payment" in crm_df.columns:
+        neteller_mask = crm_df["Method of Payment"].astype(str).str.strip().str.lower() == "neteller"
+        crm_df.loc[neteller_mask, "PSP name"] = "neteller"
+        xbo_mask = crm_df["Method of Payment"].astype(str).str.strip().str.upper() == "XBO"
+        crm_df.loc[xbo_mask, "PSP name"] = "xbo"
+    if "PSP name" in crm_df.columns:
+        xbo_name_mask = crm_df["PSP name"].astype(str).str.strip().str.upper() == "XBO"
+        crm_df.loc[xbo_name_mask, "PSP name"] = "xbo"
+    return crm_df
+
+
 def setup_regulation_structure(regulation, processors, date_str):
     start_time = time.time()
     dirs = config.setup_dirs_for_reg(regulation, create=True)
@@ -122,21 +144,7 @@ def preprocess_for_regulation(
     elif regulation == "uk":
         crm_df = crm_df[crm_df["regulation"] == "uk"]
 
-    crm_df["PSP name"] = (
-        crm_df["PSP name"].astype(str).str.strip().str.lower().replace(PSP_NAME_MAP)
-    )
-    if regulation == "uk":
-        crm_df["PSP name"] = crm_df["PSP name"].replace({"safecharge": "safechargeuk"})
-
-    # Neteller and XBO overrides
-    if "Method of Payment" in crm_df.columns:
-        neteller_mask = crm_df["Method of Payment"].astype(str).str.strip().str.lower() == "neteller"
-        crm_df.loc[neteller_mask, "PSP name"] = "neteller"
-        xbo_mask = crm_df["Method of Payment"].astype(str).str.strip().str.upper() == "XBO"
-        crm_df.loc[xbo_mask, "PSP name"] = "xbo"
-    if "PSP name" in crm_df.columns:
-        xbo_name_mask = crm_df["PSP name"].astype(str).str.strip().str.upper() == "XBO"
-        crm_df.loc[xbo_name_mask, "PSP name"] = "xbo"
+    crm_df = normalize_psp_names(crm_df, regulation)
 
     # === DETERMINE FILTERED PROCESSORS BASED ON CURRENT DAY ONLY ===
     name_mask = crm_df["Name"].str.lower() == transaction_type
@@ -184,6 +192,8 @@ def preprocess_for_regulation(
             if 'crm_processor_name' in prev_df.columns:
                 prev_df = prev_df[prev_df['crm_processor_name'].isin(filtered_processors)]
             elif 'PSP name' in prev_df.columns:
+                # Saved in raw CRM format, so normalize PSP names like today's CRM rows
+                prev_df = normalize_psp_names(prev_df, regulation)
                 prev_df = prev_df[prev_df['PSP name'].isin(filtered_processors)]
 
             if not prev_df.empty:

@@ -64,3 +64,7 @@ Manual Guide.docx
 
 # Tests data (if you don't want to commit test CSV files)
 tests/*.csv
+
+# Local notes
+CLAUDE.md
+NOTES.md

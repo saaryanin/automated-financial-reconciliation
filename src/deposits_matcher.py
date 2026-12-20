@@ -86,6 +86,12 @@ def match_deposits_for_date(date_str: str):
         row_proc["proc_transaction_id"] = (
             row_proc["proc_transaction_id"].astype(str).str.strip()
         )
+    # If one regulation has no processor file for the day, give it the other's columns (no rows),
+    # so the matching below finds nothing for it instead of crashing on missing columns
+    if uk_proc.empty and not row_proc.empty:
+        uk_proc = row_proc.head(0).copy()
+    elif row_proc.empty and not uk_proc.empty:
+        row_proc = uk_proc.head(0).copy()
     # Initialize so ROW block can safely reference these regardless of whether UK block ran
     matched_cross_uk = pd.DataFrame()
     matched_local_uk = pd.DataFrame()

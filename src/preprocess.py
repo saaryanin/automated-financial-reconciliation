@@ -895,6 +895,8 @@ def extract_crm_transaction_id(comment: str, processor: str):
         "paymentasia": r"(\d{7}-\d{18})",
         "barclays": r"PSP TransactionId:([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})",
         'safechargeuk': r"PSP TransactionId:([12]\d{18})|More Comment:[^$]*\$(\d{19})|,\s*([12]\d{18})\s*,",
+        # S-interio's "Payment Public ID", e.g. More Comment:SInterio$9e14badc-ef2d-11f1-ae8c-5e719ace9986
+        "sinterio": r"More Comment:SInterio\$([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})",
     }
     if processor == "bridgerpay":
         for p, pattern in patterns.items():

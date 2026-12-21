@@ -896,7 +896,7 @@ def extract_crm_transaction_id(comment: str, processor: str):
         "barclays": r"PSP TransactionId:([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})",
         'safechargeuk': r"PSP TransactionId:([12]\d{18})|More Comment:[^$]*\$(\d{19})|,\s*([12]\d{18})\s*,",
         # S-interio's "Payment Public ID", e.g. More Comment:SInterio$9e14badc-ef2d-11f1-ae8c-5e719ace9986
-        "sinterio": r"More Comment:SInterio\$([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})",
+        "sinterio": r"(?i)More Comment:\s*S-?Interio\$([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})",
     }
     if processor == "bridgerpay":
         for p, pattern in patterns.items():
@@ -909,6 +909,20 @@ def extract_crm_transaction_id(comment: str, processor: str):
         return None
     match = re.search(pattern, text)
     return next((g for g in match.groups() if g), None) if match else None
+
+
+def label_sinterio_deposits(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    Set PSP name to 'sinterio' on CRM deposits whose comment carries the S-interio tag
+    ("More Comment:SInterio$<id>"), even if the PSP name is blank or only says BridgerPay.
+    """
+    if "Internal Comment" in df.columns and "Name" in df.columns:
+        mask = (
+            df["Internal Comment"].astype(str).str.contains(r"More Comment:\s*S-?Interio\$", case=False, regex=True)
+            & (df["Name"].astype(str).str.strip().str.lower() == "deposit")
+        )
+        df.loc[mask, "PSP name"] = "sinterio"
+    return df
 
 
 def clean_crm_amount(amt):
@@ -976,6 +990,7 @@ def load_crm_file(filepath: str, processor_name: str, regulation: str, save_clea
     if "PSP name" in df.columns:
         xbo_name_mask = df["PSP name"].astype(str).str.strip().str.upper() == "XBO"
         df.loc[xbo_name_mask, "PSP name"] = "xbo"
+    df = label_sinterio_deposits(df)
 
     df["tp"] = df["TP Account"] if "TP Account" in df.columns else ""
     if normalized_processor == 'bridgerpay':

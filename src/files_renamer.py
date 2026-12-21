@@ -425,6 +425,15 @@ def file_has_required_columns(file_path: Path, config: dict) -> bool:
     return True
 
 
+def is_sinterio_file(file_path: Path) -> bool:
+    """Identify an S-interio export by its columns, whatever the file is called."""
+    if file_path.name.lower().startswith("crm"):
+        return False
+    config = PROCESSOR_PATTERNS["sinterio"]
+    columns = read_file_headers(file_path, config["header_row"]) or []
+    return all(c in columns for c in config["required_columns"])
+
+
 def extract_date_from_file(file_path: Path, date_column: str = None, header_row: int = 0, processor=None, config=None):
     """
     Extract the most recent date from the file content if no date in filename.
@@ -569,6 +578,21 @@ def plan_raw_file(file_path: Path, forced_date: str = None):
         except (ValueError, IndexError) as e:
             logging.error(f"Processing failed for {filename} with {processor_original}: {e}")
             reasons.append(f"it couldn't be processed as a {processor_original} file ({e})")
+
+    # S-interio is also identified by its columns, so an export with any other name still works.
+    # It goes first: the content is stronger evidence than a name that happens to fit another processor.
+    if not any(p["processor"] == "sinterio" for p in plans) and is_sinterio_file(file_path):
+        config = PROCESSOR_PATTERNS["sinterio"]
+        date_str = forced_date or extract_date_from_file(
+            file_path, config["date_column"], config["header_row"], "sinterio",
+            {"content_date_format": "%Y-%m-%d %H:%M:%S"}
+        )
+        if date_str:
+            plans.insert(0, {"processor": "sinterio",
+                             "new_name": f"sinterio_{date_str}{file_path.suffix.lower()}",
+                             "regulations": [get_regulation_from_processor("sinterio")], "is_crm": False})
+        else:
+            reasons.append("no date could be found in it as a sinterio file")
 
     # Fallback when a date is given: rename by the name alone (e.g. "crm_..." or a known keyword)
     if forced_date:

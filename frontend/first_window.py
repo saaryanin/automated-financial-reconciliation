@@ -31,6 +31,7 @@ Dependencies:
 
 import os
 import shutil
+from pathlib import Path
 from PyQt5.QtWidgets import (
     QApplication, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit,
     QPushButton, QGridLayout, QFileDialog, QMessageBox, QCalendarWidget,
@@ -42,7 +43,7 @@ from second_window import SecondWindow
 import pandas as pd
 import re
 from src.config import RATES_DIR, RAW_ATTACHED_FILES, setup_dirs_for_reg
-from src.files_renamer import PROCESSOR_PATTERNS
+from src.files_renamer import PROCESSOR_PATTERNS, is_sinterio_file
 from src.shifts_handler import set_cutoff_hour, DEFAULT_CUTOFF_HOUR
 from src.attachment_check import check_attached_files
 import sys
@@ -120,6 +121,24 @@ class ReconciliationWindow(QWidget):
         # NEW: Clear ALL files in the four raw input folders on every program launch
         # (prevents data leaks from previous dates and guarantees clean ROW/UK separation under temp/)
         self._clear_raw_input_folders()
+        self._attach_files_from_raw_folder()
+
+    def _attach_files_from_raw_folder(self):
+        """Attach the files already in raw_attached_files, so they are used without selecting them again."""
+        for file in sorted(RAW_ATTACHED_FILES.glob("*.*")):
+            if (not file.is_file() or file.name.startswith("~$")
+                    or file.suffix.lower() not in (".csv", ".xlsx", ".xls")):
+                continue
+            if file.name.startswith("crm_"):
+                if self.crm_file:
+                    print(f"More than one CRM file in {RAW_ATTACHED_FILES}, not attaching {file.name}")
+                    continue
+                self.crm_file = str(file)
+            else:
+                self.processor_files.append(str(file))
+            self.moved_files.add(file.name)
+            print(f"Attached from raw folder: {file.name}")
+        self.update_upload_button()
 
     def _clear_raw_input_folders(self):
         """Clear ALL files in the raw input folders (crm_reports + processor_reports)
@@ -720,7 +739,7 @@ class ReconciliationWindow(QWidget):
         attached_files.extend(self.processor_files)
         for file_path in attached_files:
             file_name = os.path.basename(file_path)
-            if not self.is_recognized(file_name):
+            if not self.is_recognized(file_name) and not is_sinterio_file(Path(file_path)):
                 unrecognized.append(file_name)
         if unrecognized:
             if len(unrecognized) == 1:

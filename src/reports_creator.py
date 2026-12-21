@@ -37,6 +37,7 @@ from src.preprocess import (
     combine_processed_files,
     process_files_in_parallel,
     PSP_NAME_MAP,
+    label_sinterio_deposits,
     process_crm_subset,
 )
 from src.config import BASE_DIR, TEMP_DIR
@@ -69,7 +70,7 @@ def normalize_psp_names(crm_df, regulation):
     if "PSP name" in crm_df.columns:
         xbo_name_mask = crm_df["PSP name"].astype(str).str.strip().str.upper() == "XBO"
         crm_df.loc[xbo_name_mask, "PSP name"] = "xbo"
-    return crm_df
+    return label_sinterio_deposits(crm_df)
 
 
 def setup_regulation_structure(regulation, processors, date_str):

@@ -121,24 +121,6 @@ class ReconciliationWindow(QWidget):
         # NEW: Clear ALL files in the four raw input folders on every program launch
         # (prevents data leaks from previous dates and guarantees clean ROW/UK separation under temp/)
         self._clear_raw_input_folders()
-        self._attach_files_from_raw_folder()
-
-    def _attach_files_from_raw_folder(self):
-        """Attach the files already in raw_attached_files, so they are used without selecting them again."""
-        for file in sorted(RAW_ATTACHED_FILES.glob("*.*")):
-            if (not file.is_file() or file.name.startswith("~$")
-                    or file.suffix.lower() not in (".csv", ".xlsx", ".xls")):
-                continue
-            if file.name.startswith("crm_"):
-                if self.crm_file:
-                    print(f"More than one CRM file in {RAW_ATTACHED_FILES}, not attaching {file.name}")
-                    continue
-                self.crm_file = str(file)
-            else:
-                self.processor_files.append(str(file))
-            self.moved_files.add(file.name)
-            print(f"Attached from raw folder: {file.name}")
-        self.update_upload_button()
 
     def _clear_raw_input_folders(self):
         """Clear ALL files in the raw input folders (crm_reports + processor_reports)
